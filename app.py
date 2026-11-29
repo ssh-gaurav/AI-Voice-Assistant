@@ -1,0 +1,310 @@
+"""Jarvis V1: local wake word, local transcription, bounded Windows commands."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+
+APP_DIR = Path(__file__).resolve().parent
+LOG_FILE = APP_DIR / "assistant.log"
+SAMPLE_RATE = 16000
+FRAME_SAMPLES = 1280  # 80 ms, as recommended by openWakeWord.
+WAKE_THRESHOLD = 0.5
+
+logging.basicConfig(
+    filename=LOG_FILE,
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    encoding="utf-8",
+)
+
+
+def normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", text.casefold().strip().rstrip(".!?"))
+
+
+def route_command(text: str) -> tuple[str, str]:
+    """Return (action, argument); no arbitrary command execution."""
+    original = re.sub(r"\s+", " ", text.strip().rstrip(".!?"))
+    text = normalize(text)
+    text = re.sub(r"^(hey|hello) jarvis[, ]*", "", text).strip()
+    original = re.sub(r"^(?:hey|hello) jarvis[, ]*", "", original, flags=re.IGNORECASE).strip()
+    if not text:
+        return "unknown", ""
+    if text in {"stop", "quit", "exit", "goodbye", "stop listening"}:
+        return "quit", ""
+    if re.search(r"\b(what(?:'s| is) the time|tell me the time|current time)\b", text):
+        return "time", ""
+    match = re.fullmatch(r"(?:open|launch|start) (?:the )?(notepad|calculator|calc|browser|chrome|edge|vs code|visual studio code)", text)
+    if match:
+        return "open", match.group(1)
+    match = re.fullmatch(r"(?:find|search for|look for) (.+?)(?: (?:in|on) (?:my |the )?(desktop|documents|downloads))?", text)
+    if match:
+        return "find", f"{match.group(1)}|{match.group(2) or 'documents'}"
+    match = re.fullmatch(r"(?:type|write|dictate) (.+)", text)
+    if match:
+        return "type", re.sub(r"^(?:type|write|dictate) ", "", original, flags=re.IGNORECASE)
+    return "unknown", text
+
+
+def find_files(query: str, location: str) -> str:
+    home = Path.home()
+    roots = {
+        "desktop": home / "OneDrive" / "Desktop",
+        "documents": home / "Documents",
+        "downloads": home / "Downloads",
+    }
+    root = roots[location]
+    if not root.is_dir() and location == "desktop":
+        root = home / "Desktop"
+    if not root.is_dir() and location == "documents":
+        root = home / "OneDrive" / "Documents"
+    if not root.is_dir():
+        return f"I could not find your {location} folder."
+    query = query.casefold()
+    matches: list[Path] = []
+    scanned = 0
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")][:100]
+        for name in files:
+            scanned += 1
+            if query in name.casefold():
+                matches.append(Path(base) / name)
+                if len(matches) >= 10:
+                    break
+            if scanned >= 10000:
+                break
+        if len(matches) >= 10 or scanned >= 10000:
+            break
+    if not matches:
+        return f"I found no files matching {query} in {location}."
+    return "Found:\n" + "\n".join(str(path) for path in matches)
+
+
+def execute(action: str, argument: str) -> str:
+    if action == "time":
+        return "The time is " + datetime.now().strftime("%I:%M %p").lstrip("0") + "."
+    if action == "find":
+        query, location = argument.rsplit("|", 1)
+        return find_files(query, location)
+    if action == "open":
+        if argument == "notepad":
+            subprocess.Popen(["notepad.exe"])
+            return "Opening Notepad."
+        if argument in {"calculator", "calc"}:
+            subprocess.Popen(["calc.exe"])
+            return "Opening Calculator."
+        if argument in {"browser", "chrome", "edge"}:
+            if argument == "browser":
+                webbrowser.open("about:blank")
+            else:
+                exe = shutil.which("chrome.exe" if argument == "chrome" else "msedge.exe")
+                if not exe:
+                    return f"I could not find {argument}. Try saying open browser."
+                subprocess.Popen([exe])
+            return f"Opening {argument}."
+        if argument in {"vs code", "visual studio code"}:
+            exe = shutil.which("code.cmd") or shutil.which("code.exe")
+            if not exe:
+                return "I could not find VS Code on PATH. Add its command to PATH first."
+            subprocess.Popen([exe], shell=False)
+            return "Opening VS Code."
+    if action == "type":
+        import pyautogui
+
+        if not argument.isascii():
+            return "Version 1 can type ASCII text only."
+        # The terminal remains focused unless the user selects a target window.
+        title = (pyautogui.getActiveWindowTitle() or "").casefold()
+        if any(blocked in title for blocked in ("terminal", "powershell", "jarvis v1", "command prompt")):
+            return "Select the window where I should type, then repeat the command."
+        pyautogui.write(argument, interval=0.01)
+        return "Typed the text into the active window."
+    if action == "quit":
+        return "Stopping Jarvis."
+    return "I do not know that command yet. See the supported commands in README.md."
+
+
+def save_wav(samples: np.ndarray) -> Path:
+    file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+    path = Path(file.name)
+    with file:
+        with wave.open(file, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(SAMPLE_RATE)
+            wav.writeframes(samples.astype(np.int16).tobytes())
+    return path
+
+
+def record_command(audio_queue: queue.Queue[np.ndarray], status) -> np.ndarray:
+    """Record up to eight seconds, ending after speech followed by silence."""
+    status("Listening for command...")
+    chunks: list[np.ndarray] = []
+    heard_speech = False
+    speech_frames = 0
+    quiet_frames = 0
+    for _ in range(100):
+        try:
+            frame = audio_queue.get(timeout=1.0)
+        except queue.Empty:
+            break
+        chunks.append(frame)
+        rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
+        if rms > 350:
+            speech_frames += 1
+            if speech_frames >= 3:
+                heard_speech = True
+            quiet_frames = 0
+        elif heard_speech:
+            quiet_frames += 1
+        if heard_speech and quiet_frames >= 12:
+            break
+    return np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int16)
+
+
+def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> None:
+    try:
+        import sounddevice as sd
+        from faster_whisper import WhisperModel
+        import pyttsx3
+
+        status("Loading local speech model...")
+        speech_model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=4)
+        wake_model = None
+        if not no_wake:
+            status("Loading Hey Jarvis detector...")
+            import openwakeword
+            from openwakeword.model import Model
+
+            openwakeword.utils.download_models(["hey_jarvis"])
+            wake_model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        speaker = pyttsx3.init()
+        speaker.setProperty("rate", 175)
+        audio_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
+
+        def callback(indata, frames, timestamp, callback_status):
+            if callback_status:
+                logging.warning("Audio status: %s", callback_status)
+            try:
+                audio_queue.put_nowait(indata[:, 0].copy())
+            except queue.Full:
+                pass
+
+        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME_SAMPLES, callback=callback):
+            status("Ready. Say 'Hey Jarvis'." if wake_model else "Ready. Recording one command.")
+            while not stop_event.is_set():
+                if wake_model:
+                    try:
+                        frame = audio_queue.get(timeout=0.3)
+                    except queue.Empty:
+                        continue
+                    scores = wake_model.predict(frame)
+                    if max(scores.values(), default=0) < WAKE_THRESHOLD:
+                        continue
+                    wake_model.reset()
+                    status("Wake word detected. Speak after the beep.")
+                    import winsound
+                    winsound.Beep(880, 120)
+                    time.sleep(0.35)  # Keep the beep and its echo out of the command.
+                    while not audio_queue.empty():
+                        audio_queue.get_nowait()
+                samples = record_command(audio_queue, status)
+                if samples.size < SAMPLE_RATE // 3:
+                    status("No command heard. Say 'Hey Jarvis' again.")
+                    continue
+                path = save_wav(samples)
+                try:
+                    status("Transcribing...")
+                    segments, _ = speech_model.transcribe(str(path), beam_size=3, vad_filter=False)
+                    transcript = " ".join(s.text.strip() for s in segments).strip()
+                finally:
+                    path.unlink(missing_ok=True)
+                if not transcript:
+                    status("I did not catch that. Please repeat.")
+                    continue
+                action, argument = route_command(transcript)
+                status("Heard: " + transcript)
+                logging.info("Transcript=%r action=%s", transcript, action)
+                result = execute(action, argument)
+                status(result)
+                try:
+                    speaker.say(result.splitlines()[0][:180])
+                    speaker.runAndWait()
+                except Exception:
+                    logging.exception("Speech output failed")
+                if action == "quit" or no_wake:
+                    stop_event.set()
+                else:
+                    while not audio_queue.empty():
+                        audio_queue.get_nowait()
+                    status(result + "\n\nReady. Say 'Hey Jarvis'.")
+    except Exception as exc:
+        logging.exception("Assistant failed")
+        status(f"Error: {exc}. See assistant.log.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--once", action="store_true", help="Record one command without wake word")
+    parser.add_argument("--text", help="Run a text command without microphone, for testing")
+    args = parser.parse_args()
+    if args.text is not None:
+        action, argument = route_command(args.text)
+        print(f"Action: {action}; argument: {argument}")
+        print(execute(action, argument))
+        return
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.title("Jarvis V1")
+    root.geometry("560x220")
+    root.configure(bg="#102a43")
+    label = tk.Label(root, text="Starting...", bg="#102a43", fg="white", font=("Segoe UI", 12), wraplength=510, justify="left")
+    label.pack(padx=22, pady=25, anchor="w")
+    hint = tk.Label(root, text="Say 'Hey Jarvis', wait for the beep, then speak. Close this window to stop.", bg="#102a43", fg="#9fb3c8", wraplength=510, justify="left")
+    hint.pack(padx=22, anchor="w")
+    messages: queue.Queue[str] = queue.Queue()
+    stop_event = threading.Event()
+
+    def status(message: str) -> None:
+        messages.put(message)
+        print(message, flush=True)
+
+    def poll() -> None:
+        while not messages.empty():
+            label.config(text=messages.get_nowait())
+        if stop_event.is_set():
+            root.after(1000, root.destroy)
+        else:
+            root.after(100, poll)
+
+    def close() -> None:
+        stop_event.set()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close)
+    worker = threading.Thread(target=voice_loop, args=(status, stop_event, args.once), daemon=True)
+    worker.start()
+    poll()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
