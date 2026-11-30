@@ -23,6 +23,14 @@ Keep the small Jarvis window open. Windows must allow desktop apps to access the
 
 After the wake phrase, pause until the beep before speaking the command. The wake model recognizes **"Hey Jarvis"**; "Hello Jarvis" is not guaranteed to activate it.
 
+## Local Qwen planner
+
+Install Ollama and download `qwen3:1.7b` with `ollama pull qwen3:1.7b`. Keep the Ollama service running. Requests outside the fixed command list are sent only to the local Ollama endpoint. No paid API is used.
+
+Try "Launch my text editor and tell me the time" or "Show the most recent PDF I downloaded". The planner can choose up to three actions: open an allowed app, report time, search filenames in Desktop/Documents/Downloads, or open the latest PDF in Downloads. It cannot open arbitrary search results or move/delete files. Each proposed action is validated before execution.
+
+The model unloads after each response to release memory, so the next request may take longer to load. Basic commands work without Ollama. Test planning from a terminal with `.venv\Scripts\python.exe app.py --text "Show the most recent PDF I downloaded"` (this executes the requested action).
+
 ## Troubleshooting
 
 - Run `run.bat` in a PowerShell window to see errors. Errors are also written to `assistant.log`.

@@ -74,6 +74,8 @@ def route_command(text: str) -> tuple[str, str]:
         return "open", match.group(1)
     match = re.fullmatch(r"(?:find|search for|look for) (.+?)(?: (?:in|on) (?:my |the )?(desktop|documents|downloads))?", text)
     if match:
+        if re.search(r"\b(?:and|then)\b", text):
+            return "unknown", text
         return "find", f"{match.group(1)}|{match.group(2) or 'documents'}"
     match = re.fullmatch(r"(?:type|write|dictate) (.+)", text)
     if match:
@@ -212,6 +214,26 @@ def save_wav(samples: np.ndarray) -> Path:
     return path
 
 
+def handle_request(text: str, status=print) -> str:
+    action, argument = route_command(text)
+    if action != "unknown":
+        return execute(action, argument)
+    status("Thinking with Qwen locally...")
+    try:
+        from planner import plan_request
+        plan = plan_request(text)
+        if not plan["steps"]:
+            return plan["message"] or "Please clarify what you want me to do."
+        results = []
+        for step in plan["steps"]:
+            status("Action: " + step["action"])
+            results.append(execute(step["action"], step["argument"]))
+        return "\n".join(results)
+    except Exception:
+        logging.exception("Local planner failed")
+        return "The local planner is unavailable. Check Ollama is running with qwen3:1.7b installed. Basic commands still work."
+
+
 def record_command(audio_queue: queue.Queue[np.ndarray], status, max_seconds: int = 8) -> np.ndarray:
     """Record until speech ends or the listening window expires."""
     status("Listening for another command..." if max_seconds == FOLLOWUP_SECONDS else "Listening for command...")
@@ -242,7 +264,7 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
     try:
         import sounddevice as sd
         from faster_whisper import WhisperModel
-        import pyttsx3
+        from speech_output import speak
 
         status("Loading local speech model...")
         speech_model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=4)
@@ -254,8 +276,6 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
 
             openwakeword.utils.download_models(["hey_jarvis"])
             wake_model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
-        speaker = pyttsx3.init()
-        speaker.setProperty("rate", 175)
         audio_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
 
         def callback(indata, frames, timestamp, callback_status):
@@ -304,11 +324,10 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
                 action, argument = route_command(transcript)
                 status("Heard: " + transcript)
                 logging.info("Transcript=%r action=%s", transcript, action)
-                result = execute(action, argument)
+                result = handle_request(transcript, status)
                 status(result)
                 try:
-                    speaker.say(result.splitlines()[0][:180])
-                    speaker.runAndWait()
+                    speak(result)
                 except Exception:
                     logging.exception("Speech output failed")
                 if action == "quit" or no_wake:
@@ -331,7 +350,7 @@ def main() -> None:
     if args.text is not None:
         action, argument = route_command(args.text)
         print(f"Action: {action}; argument: {argument}")
-        print(execute(action, argument))
+        print(handle_request(args.text))
         return
     import tkinter as tk
 
