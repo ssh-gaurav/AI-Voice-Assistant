@@ -26,6 +26,7 @@ LOG_FILE = APP_DIR / "assistant.log"
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 1280  # 80 ms, as recommended by openWakeWord.
 WAKE_THRESHOLD = 0.5
+FOLLOWUP_SECONDS = 10
 
 logging.basicConfig(
     filename=LOG_FILE,
@@ -49,8 +50,25 @@ def route_command(text: str) -> tuple[str, str]:
         return "unknown", ""
     if text in {"stop", "quit", "exit", "goodbye", "stop listening"}:
         return "quit", ""
+    if text in {"that's all", "that is all", "thanks jarvis", "thank you jarvis"}:
+        return "done", ""
     if re.search(r"\b(what(?:'s| is) the time|tell me the time|current time)\b", text):
         return "time", ""
+    if re.fullmatch(
+        r"(?:(?:find|search for|get) (?:the |my )?)?"
+        r"(?:newest|latest|most recent) pdfs?"
+        r"(?: files?)?(?: (?:in|from|and) (?:my |the )?downloads?)?"
+        r" and (?:open|launch) it",
+        text,
+    ):
+        return "open_latest_pdf", "downloads"
+    if re.fullmatch(
+        r"(?:open|launch) (?:the |my )?"
+        r"(?:newest|latest|most recent) pdfs?"
+        r"(?: files?)?(?: (?:in|from) (?:my |the )?downloads?)?",
+        text,
+    ):
+        return "open_latest_pdf", "downloads"
     match = re.fullmatch(r"(?:open|launch|start) (?:the )?(notepad|calculator|calc|browser|chrome|edge|vs code|visual studio code)", text)
     if match:
         return "open", match.group(1)
@@ -97,12 +115,51 @@ def find_files(query: str, location: str) -> str:
     return "Found:\n" + "\n".join(str(path) for path in matches)
 
 
+def newest_pdf(root: Path) -> Path | None:
+    """Find the newest PDF under Downloads, with a bounded scan."""
+    newest: Path | None = None
+    newest_time = float("-inf")
+    scanned = 0
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")][:100]
+        for name in files:
+            scanned += 1
+            if name.casefold().endswith(".pdf"):
+                candidate = Path(base) / name
+                try:
+                    if candidate.is_symlink() or not candidate.is_file():
+                        continue
+                    modified = candidate.stat().st_mtime
+                except OSError:
+                    continue
+                if modified > newest_time:
+                    newest, newest_time = candidate, modified
+            if scanned >= 10000:
+                break
+        if scanned >= 10000:
+            break
+    return newest
+
+
 def execute(action: str, argument: str) -> str:
     if action == "time":
         return "The time is " + datetime.now().strftime("%I:%M %p").lstrip("0") + "."
     if action == "find":
         query, location = argument.rsplit("|", 1)
         return find_files(query, location)
+    if action == "open_latest_pdf":
+        downloads = Path.home() / "Downloads"
+        if not downloads.is_dir():
+            return "I could not find your Downloads folder."
+        target = newest_pdf(downloads)
+        if target is None:
+            return "I could not find a PDF in Downloads."
+        try:
+            os.startfile(str(target))
+        except OSError as exc:
+            logging.exception("Could not open PDF: %s", target)
+            return f"I found {target.name}, but Windows could not open it: {exc}"
+        return f"Opening the newest PDF: {target.name}\n{target}"
     if action == "open":
         if argument == "notepad":
             subprocess.Popen(["notepad.exe"])
@@ -138,6 +195,8 @@ def execute(action: str, argument: str) -> str:
         return "Typed the text into the active window."
     if action == "quit":
         return "Stopping Jarvis."
+    if action == "done":
+        return "Okay. Say Hey Jarvis when you need me."
     return "I do not know that command yet. See the supported commands in README.md."
 
 
@@ -153,14 +212,14 @@ def save_wav(samples: np.ndarray) -> Path:
     return path
 
 
-def record_command(audio_queue: queue.Queue[np.ndarray], status) -> np.ndarray:
-    """Record up to eight seconds, ending after speech followed by silence."""
-    status("Listening for command...")
+def record_command(audio_queue: queue.Queue[np.ndarray], status, max_seconds: int = 8) -> np.ndarray:
+    """Record until speech ends or the listening window expires."""
+    status("Listening for another command..." if max_seconds == FOLLOWUP_SECONDS else "Listening for command...")
     chunks: list[np.ndarray] = []
     heard_speech = False
     speech_frames = 0
     quiet_frames = 0
-    for _ in range(100):
+    for _ in range(int(max_seconds * SAMPLE_RATE / FRAME_SAMPLES)):
         try:
             frame = audio_queue.get(timeout=1.0)
         except queue.Empty:
@@ -176,7 +235,7 @@ def record_command(audio_queue: queue.Queue[np.ndarray], status) -> np.ndarray:
             quiet_frames += 1
         if heard_speech and quiet_frames >= 12:
             break
-    return np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int16)
+    return np.concatenate(chunks) if heard_speech else np.empty(0, dtype=np.int16)
 
 
 def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> None:
@@ -209,8 +268,9 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
 
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME_SAMPLES, callback=callback):
             status("Ready. Say 'Hey Jarvis'." if wake_model else "Ready. Recording one command.")
+            followup = False
             while not stop_event.is_set():
-                if wake_model:
+                if wake_model and not followup:
                     try:
                         frame = audio_queue.get(timeout=0.3)
                     except queue.Empty:
@@ -225,9 +285,10 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
                     time.sleep(0.35)  # Keep the beep and its echo out of the command.
                     while not audio_queue.empty():
                         audio_queue.get_nowait()
-                samples = record_command(audio_queue, status)
+                samples = record_command(audio_queue, status, FOLLOWUP_SECONDS if followup else 8)
                 if samples.size < SAMPLE_RATE // 3:
-                    status("No command heard. Say 'Hey Jarvis' again.")
+                    followup = False
+                    status("Ready. Say 'Hey Jarvis'.")
                     continue
                 path = save_wav(samples)
                 try:
@@ -237,7 +298,8 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
                 finally:
                     path.unlink(missing_ok=True)
                 if not transcript:
-                    status("I did not catch that. Please repeat.")
+                    followup = False
+                    status("I did not catch that. Say 'Hey Jarvis' to try again.")
                     continue
                 action, argument = route_command(transcript)
                 status("Heard: " + transcript)
@@ -254,7 +316,8 @@ def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> No
                 else:
                     while not audio_queue.empty():
                         audio_queue.get_nowait()
-                    status(result + "\n\nReady. Say 'Hey Jarvis'.")
+                    followup = action != "done"
+                    status(result + (f"\n\nYou can say another command now ({FOLLOWUP_SECONDS} seconds)." if followup else "\n\nReady. Say 'Hey Jarvis'."))
     except Exception as exc:
         logging.exception("Assistant failed")
         status(f"Error: {exc}. See assistant.log.")
