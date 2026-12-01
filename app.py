@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+from file_actions import FileSession
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -27,6 +28,7 @@ SAMPLE_RATE = 16000
 FRAME_SAMPLES = 1280  # 80 ms, as recommended by openWakeWord.
 WAKE_THRESHOLD = 0.5
 FOLLOWUP_SECONDS = 10
+FILE_SESSION = FileSession()
 
 logging.basicConfig(
     filename=LOG_FILE,
@@ -215,6 +217,9 @@ def save_wav(samples: np.ndarray) -> Path:
 
 
 def handle_request(text: str, status=print) -> str:
+    file_result = FILE_SESSION.handle(text)
+    if file_result is not None:
+        return file_result
     action, argument = route_command(text)
     if action != "unknown":
         return execute(action, argument)
