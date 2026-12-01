@@ -11,6 +11,8 @@ Keep the small Jarvis window open. Windows must allow desktop apps to access the
 ## Supported commands
 
 - "Open Notepad"
+- "Open my resume from Documents" (searches supported document types; if several match, choose with "open number two")
+- "Open invoice" (searches Downloads, Documents, and Desktop; bounded to 10,000 files)
 - "Open Calculator"
 - "Open browser"
 - "Open VS Code" (requires the `code` command on PATH)
@@ -24,6 +26,10 @@ Keep the small Jarvis window open. Windows must allow desktop apps to access the
 After the wake phrase, pause until the beep before speaking the command. The wake model recognizes **"Hey Jarvis"**; "Hello Jarvis" is not guaranteed to activate it.
 
 ## Local Qwen planner
+
+File searches now return structured results remembered during the current session. Try "Find my resume in Downloads", "Which one is the newest?", then "Open that one". The newest choice uses file modification time. "That's all" clears recent conversation, search results, and selection; closing Jarvis also clears them. A listening timeout keeps that context available for the next wake phrase. No conversation database is saved, although the existing diagnostic log still records transcripts.
+
+Qwen can call search_files, select_newest, and open_result one at a time, receiving actual results before deciding its next step. Other tools remain validated. The loop stops after four actions or a repeated tool call. Searches retain the five newest matching supported files within the 10,000-file scan limit. The selected result is rechecked before opening. Recent context is limited to six exchanges; the model still unloads after each inference to save RAM.
 
 Install Ollama and download `qwen3:1.7b` with `ollama pull qwen3:1.7b`. Keep the Ollama service running. Requests outside the fixed command list are sent only to the local Ollama endpoint. No paid API is used.
 
@@ -40,6 +46,8 @@ The model unloads after each response to release memory, so the next request may
 - If wake detection triggers too often, raise `WAKE_THRESHOLD` in `app.py`; if it misses your voice, lower it slightly.
 
 ## Version 1 limits
+
+General file opening supports PDF, text, Markdown, DOCX, XLSX, CSV, PPTX, PNG, JPG, MP3 and MP4 files. It uses filename matching and the default Windows application. It does not search entire drives or file contents. Numbered file choices stay in memory until "That's all" or restart. See PROJECT_GOAL.md for the broader automation direction.
 
 The command set is fixed. The newest-PDF command searches Downloads and its subfolders, then opens the most recently modified PDF with your default PDF app. It scans at most 10,000 files. UI typing depends on which window is active; select the target window before speaking the command. The spoken response confirms an action was launched, but some external apps may take time to open. Cloud planning, coding edits, study workflows, and broad multi-step automation are future additions.
 

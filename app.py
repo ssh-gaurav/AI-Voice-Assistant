@@ -217,23 +217,35 @@ def save_wav(samples: np.ndarray) -> Path:
 
 
 def handle_request(text: str, status=print) -> str:
+    result = _handle_request(text, status)
+    if route_command(text)[0] in {'done', 'quit'}:
+        FILE_SESSION.clear()
+    else:
+        FILE_SESSION.remember(text, result)
+    return result
+
+
+def _handle_request(text: str, status) -> str:
     file_result = FILE_SESSION.handle(text)
     if file_result is not None:
         return file_result
     action, argument = route_command(text)
+    if action == 'find':
+        query, folder = argument.rsplit('|', 1)
+        query = re.sub(r'^(?:my|the) ', '', query)
+        result = FILE_SESSION.search(query, folder)
+        if not result['files']:
+            return 'No matching documents found.'
+        return 'Found:\n' + '\n'.join(f"{f['id']}. {f['name']}" for f in result['files'])
     if action != "unknown":
         return execute(action, argument)
     status("Thinking with Qwen locally...")
     try:
-        from planner import plan_request
-        plan = plan_request(text)
-        if not plan["steps"]:
-            return plan["message"] or "Please clarify what you want me to do."
-        results = []
-        for step in plan["steps"]:
-            status("Action: " + step["action"])
-            results.append(execute(step["action"], step["argument"]))
-        return "\n".join(results)
+        from planner import run_tools
+        return run_tools(text, FILE_SESSION, execute, status)
+    except ValueError:
+        logging.exception("Local planner proposed an invalid action")
+        return "I could not turn that request into a supported action. Please rephrase or name the file and folder."
     except Exception:
         logging.exception("Local planner failed")
         return "The local planner is unavailable. Check Ollama is running with qwen3:1.7b installed. Basic commands still work."
