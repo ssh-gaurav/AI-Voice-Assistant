@@ -3,3 +3,5 @@ __pycache__/
 assistant.log
 *.log
 *.wav
+generated_projects/
+privacy_config.json

@@ -8,7 +8,7 @@ from planner import run_tools, validate_plan
 
 class ConversationTests(unittest.TestCase):
     def test_search_select_open_and_clear(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             root = Path(folder)
             for name, modified in [('resume-old.pdf', 100), ('resume-new.pdf', 200)]:
                 path = root/name

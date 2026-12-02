@@ -48,7 +48,7 @@ class CommandRoutingTests(unittest.TestCase):
         )
 
     def test_newest_pdf_uses_modified_time(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             root = Path(folder)
             older = root / "older.pdf"
             newer = root / "subfolder" / "newer.PDF"

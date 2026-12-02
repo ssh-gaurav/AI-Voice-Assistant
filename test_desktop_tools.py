@@ -38,3 +38,15 @@ class DesktopTests(unittest.TestCase):
                 save_code({'filename':'../escape.py','content':'print(1)'}, root)
             with self.assertRaises(SyntaxError):
                 save_code({'filename':'broken.py','content':'if ('}, root)
+
+    def test_system_search_excludes_secrets(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            root=Path(folder)
+            (root/'demo.txt').write_text('public')
+            (root/'demo-passwords.txt').write_text('private')
+            (root/'private').mkdir()
+            (root/'private'/'demo.txt').write_text('private')
+            session=FileSession({'downloads':root},lambda _:None)
+            result=session.search('demo','system')
+            self.assertEqual([f['name'] for f in result['files']], ['demo.txt'])
+            self.assertIn('Opening', session.handle('Open demo on my computer'))

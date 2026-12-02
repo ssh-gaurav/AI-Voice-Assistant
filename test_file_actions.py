@@ -6,7 +6,7 @@ from file_actions import FileSession
 
 class FileTests(unittest.TestCase):
     def test_open_and_clarify(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             root = Path(folder)
             first = root/'resume.pdf'
             first.write_bytes(b'test')
@@ -27,7 +27,7 @@ class FileTests(unittest.TestCase):
             self.assertEqual(session.results, [])
 
     def test_blocks_outside_result_and_executable(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             root = Path(folder)
             opened = []
             session = FileSession({'downloads': root}, opened.append)
