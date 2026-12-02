@@ -1,0 +1,40 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from desktop_tools import parse_desktop, browser_search, open_website, save_code
+from file_actions import FileSession
+from planner import validate_plan
+
+
+class DesktopTests(unittest.TestCase):
+    def test_routing(self):
+        self.assertEqual(parse_desktop('Open Google Chrome & Search YouTube'), ('named_browser_search','chrome|google|YouTube'))
+        self.assertEqual(parse_desktop('Open browser & search you do'), ('web_search','google|you do'))
+        self.assertEqual(parse_desktop('Open browser and search for Python tutorials'), ('web_search','google|Python tutorials'))
+        self.assertEqual(parse_desktop('Search for music on YouTube'), ('web_search','youtube|music'))
+        self.assertEqual(parse_desktop('Search YouTube for guitar lessons'), ('web_search','youtube|guitar lessons'))
+        self.assertEqual(parse_desktop('Write a Python program to add two numbers in VS Code'), ('draft_code','Python program to add two numbers'))
+        self.assertEqual(parse_desktop('Switch to Notepad'), ('window','focus|Notepad'))
+
+    def test_search_encoding_and_website_restriction(self):
+        with patch('desktop_tools.webbrowser.open', return_value=True) as browser:
+            browser_search('C++ & Python')
+            self.assertIn('C%2B%2B+%26+Python', browser.call_args.args[0])
+            open_website('github')
+            self.assertEqual(browser.call_args.args[0], 'https://github.com')
+            with self.assertRaises(ValueError):
+                open_website('file:///C:/Windows/system.ini')
+
+    def test_code_saved_without_execution_or_overwrite(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            root=Path(folder)
+            path=save_code({'filename':'hello.py','content':'print("Hello")'}, root)
+            self.assertTrue(path.is_relative_to(root))
+            self.assertEqual(path.read_text(), 'print("Hello")')
+            with self.assertRaises((FileExistsError,ValueError)):
+                save_code({'filename':'hello.py','content':'print("different")'}, root)
+            with self.assertRaises(ValueError):
+                save_code({'filename':'../escape.py','content':'print(1)'}, root)
+            with self.assertRaises(SyntaxError):
+                save_code({'filename':'broken.py','content':'if ('}, root)
