@@ -4,4 +4,4 @@ Build a voice assistant that understands natural requests, plans multiple steps,
 
 Do not claim universal command support. Add tools in tested increments. Keep a visible stop control. Require confirmation for deletion, sending messages, purchases and other consequential actions. Commit or push only when explicitly requested.
 
-Current increment: general document opening and clarification among file matches. Next increments: structured tool-result planning and session memory, window controls, browser automation, then confirmed file modifications.
+Current capabilities: file search/selection with session memory and Qwen tool planning, browser search and website launching, window controls, and isolated code drafts opened in VS Code. Broader drive search excludes private and system paths. Next work: browser page inspection and verified navigation, stronger planning reliability, then confirmed file modifications. Do not present these capabilities as universal computer autonomy.

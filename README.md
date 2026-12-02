@@ -1,5 +1,27 @@
 # Jarvis V1
 
+## Desktop automation upgrade
+
+- "Open browser and search for Python tutorials"
+- "Search YouTube for guitar lessons" / "Search for JavaScript on Bing"
+- "Open github.com"
+- "Write a Python program to add two numbers in VS Code"
+- "Open VS Code and write a Python hello world program"
+- "Switch to Notepad" / "Maximize Notepad" / "Minimize this window" / "Scroll down"
+- "Find my resume on my computer" / "Open my resume" / "Open invoice from Downloads"
+
+Browser search opens actual search-result pages in the default browser; Jarvis does not yet read those pages, click arbitrary results, fill forms, or submit anything. Window actions require a unique title match or use the current window. Typing still targets the current window. Move the mouse to a screen corner to trigger PyAutoGUI's fail-safe.
+
+Code generation asks local Qwen for a small standalone code draft, creates a NEW file under generated_projects, checks Python syntax, and opens it in VS Code. It does not execute generated code or edit your existing projects. Review generated code before running it. Qwen3 1.7B can make code and planning mistakes. VS Code, Chrome, and Edge are located in normal Windows installation directories.
+
+File opening without a folder and searches mentioning "my computer" now scan local drive roots as well as common folders, up to 200,000 files or 30 seconds. Explicit folder searches remain limited to 10,000 files. The five newest matching supported files are retained, and a hit may be omitted when the scan limit is reached. Source files open in VS Code instead of executing them. System folders, AppData, hidden folders, symlinks/junctions, other Windows profiles, and common credential filenames are excluded. This is a filename/path policy: it cannot recognize every secret document by content. Add any personal sensitive folders to the local privacy_config.json excluded_paths list before broad searches. The config and generated code are excluded from Git.
+
+Example privacy_config.json (use your real folder path):
+
+```json
+{"excluded_paths": ["D:/PrivateDocuments"]}
+```
+
 A local Windows voice assistant prototype. Say **"Hey Jarvis"**, wait for the beep, then say a supported command. After each answer, you can give another command within 10 seconds without repeating the wake phrase. Wake-word detection and speech transcription run on this PC.
 
 ## Run

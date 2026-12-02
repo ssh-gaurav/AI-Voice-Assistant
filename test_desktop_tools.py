@@ -50,3 +50,19 @@ class DesktopTests(unittest.TestCase):
             result=session.search('demo','system')
             self.assertEqual([f['name'] for f in result['files']], ['demo.txt'])
             self.assertIn('Opening', session.handle('Open demo on my computer'))
+
+    def test_new_tools_integrated_with_voice_handler(self):
+        from app import handle_request
+        with patch('desktop_tools.webbrowser.open', return_value=True) as browser:
+            answer = handle_request('Open browser and search for Python tutorials', lambda _: None)
+            self.assertIn('Opened google', answer)
+            self.assertIn('Python+tutorials', browser.call_args.args[0])
+        with patch('desktop_tools.draft_code', return_value='Created code draft') as draft:
+            self.assertEqual(handle_request('Write a Python program to add numbers in VS Code', lambda _: None), 'Created code draft')
+            draft.assert_called_once()
+
+    def test_planner_new_actions(self):
+        for action,arg in [('web_search','google|python'), ('draft_code','make a calculator'), ('window','maximize|Notepad')]:
+            validate_plan({'message':'','steps':[{'action':action,'argument':arg}]})
+        with self.assertRaises(ValueError):
+            validate_plan({'message':'','steps':[{'action':'web_search','argument':'shell|whoami'}]})

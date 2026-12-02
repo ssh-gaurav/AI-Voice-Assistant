@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from file_actions import FileSession
+from file_actions import FileSession, permitted
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -54,7 +54,7 @@ def route_command(text: str) -> tuple[str, str]:
         return "quit", ""
     if text in {"that's all", "that is all", "thanks jarvis", "thank you jarvis"}:
         return "done", ""
-    if re.search(r"\b(what(?:'s| is) the time|tell me the time|current time)\b", text):
+    if re.fullmatch(r"(?:and )?(what(?:'s| is) the time|tell me the time|current time)", text):
         return "time", ""
     if re.fullmatch(
         r"(?:(?:find|search for|get) (?:the |my )?)?"
@@ -103,10 +103,10 @@ def find_files(query: str, location: str) -> str:
     matches: list[Path] = []
     scanned = 0
     for base, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if not d.startswith(".")][:100]
+        dirs[:] = [d for d in dirs if permitted(Path(base)/d)][:100]
         for name in files:
             scanned += 1
-            if query in name.casefold():
+            if query in name.casefold() and permitted(Path(base)/name):
                 matches.append(Path(base) / name)
                 if len(matches) >= 10:
                     break
@@ -125,13 +125,13 @@ def newest_pdf(root: Path) -> Path | None:
     newest_time = float("-inf")
     scanned = 0
     for base, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if not d.startswith(".")][:100]
+        dirs[:] = [d for d in dirs if permitted(Path(base)/d)][:100]
         for name in files:
             scanned += 1
             if name.casefold().endswith(".pdf"):
                 candidate = Path(base) / name
                 try:
-                    if candidate.is_symlink() or not candidate.is_file():
+                    if not permitted(candidate) or not candidate.is_file():
                         continue
                     modified = candidate.stat().st_mtime
                 except OSError:
@@ -146,6 +146,9 @@ def newest_pdf(root: Path) -> Path | None:
 
 
 def execute(action: str, argument: str) -> str:
+    if action in {'web_search','website','draft_code','window'}:
+        from desktop_tools import dispatch
+        return dispatch(action, argument)
     if action == "time":
         return "The time is " + datetime.now().strftime("%I:%M %p").lstrip("0") + "."
     if action == "find":
@@ -171,6 +174,9 @@ def execute(action: str, argument: str) -> str:
         if argument in {"calculator", "calc"}:
             subprocess.Popen(["calc.exe"])
             return "Opening Calculator."
+        if argument in {'chrome','edge','vs code','visual studio code'}:
+            from desktop_tools import launch_app
+            return launch_app('vs code' if argument == 'visual studio code' else argument)
         if argument in {"browser", "chrome", "edge"}:
             if argument == "browser":
                 webbrowser.open("about:blank")
@@ -226,6 +232,15 @@ def handle_request(text: str, status=print) -> str:
 
 
 def _handle_request(text: str, status) -> str:
+    from desktop_tools import parse_desktop, dispatch
+    desktop = parse_desktop(text)
+    if desktop:
+        status('Working: ' + desktop[0])
+        try:
+            return dispatch(*desktop)
+        except Exception as exc:
+            logging.exception('Desktop action failed')
+            return f'I could not complete that action: {exc}'
     file_result = FILE_SESSION.handle(text)
     if file_result is not None:
         return file_result
@@ -233,6 +248,9 @@ def _handle_request(text: str, status) -> str:
     if action == 'find':
         query, folder = argument.rsplit('|', 1)
         query = re.sub(r'^(?:my|the) ', '', query)
+        if not re.search(r'\b(?:desktop|documents|downloads)\b', text, re.I):
+            folder = 'system'
+        query = re.sub(r' (?:in|on) (?:my |the )?(?:system|computer|pc|all drives)$', '', query, flags=re.I)
         result = FILE_SESSION.search(query, folder)
         if not result['files']:
             return 'No matching documents found.'
