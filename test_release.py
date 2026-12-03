@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 from task_control import TaskControl, CURRENT, Cancelled, wait_for_request
 from file_actions import FileSession
+from file_changes import change_file
+from browser_tools import public_url, extract_page
 from desktop_tools import parse_desktop
 from planner import validate_plan, run_tools
 
@@ -68,3 +70,39 @@ class ControlTests(unittest.TestCase):
         control.cancelled.set()
         with self.assertRaises(Cancelled):
             control.confirm('must not execute')
+
+
+class ChangeTests(unittest.TestCase):
+    def test_no_change_without_confirmation_then_verified_copy(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            root=Path(folder)
+            source=root/'notes.txt'
+            source.write_text('original text')
+            target=root/'copy.txt'
+            session=FileSession({'downloads':root},lambda _:None)
+            session.results=[source]
+            session.selected=0
+            argument=json.dumps({'operation':'copy','source':'selected','destination':str(target)})
+            self.assertIn('not approved',change_file(argument,session))
+            self.assertFalse(target.exists())
+            with patch('file_changes.confirm',return_value=True):
+                self.assertIn('Completed copy',change_file(argument,session))
+            self.assertEqual(target.read_text(),'original text')
+            self.assertTrue(source.exists())
+            with self.assertRaises(ValueError):
+                change_file(argument,session)
+            self.assertFalse(list(root.glob('.jarvis-partial-*')))
+
+    def test_rename_and_protected_destination(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            root=Path(folder)
+            source=root/'notes.txt'
+            source.write_text('notes')
+            session=FileSession({'downloads':root},lambda _:None)
+            session.results=[source]
+            with patch('file_changes.confirm',return_value=True):
+                change_file(json.dumps({'operation':'rename','source':'1','destination':str(root/'renamed.txt')}),session)
+            self.assertFalse(source.exists())
+            self.assertTrue((root/'renamed.txt').exists())
+            with self.assertRaises(ValueError):
+                change_file(json.dumps({'operation':'mkdir','destination':str(root/'secrets')}),session)

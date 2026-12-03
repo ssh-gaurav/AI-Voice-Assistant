@@ -160,10 +160,13 @@ def execute(action: str, argument: str) -> str:
     if action == 'greeting':
         return 'Hello. Tell me what you want to do, or say help for examples.'
     if action == 'help':
-        return 'Try: search Google for a topic; find my resume; open that one; write a Python program; maximize Notepad. File changes need approval. Use Cancel task or Ctrl+Alt+Backspace to stop.'
+        return 'Try: search Google for a topic; find my resume; open that one; write a Python program; summarize this page; maximize Notepad. File changes need approval. Use Cancel task or Ctrl+Alt+Backspace to stop.'
     if action == 'date':
         return datetime.now().strftime('Today is %A, %d %B %Y.')
-    if action in {'web_search','website','draft_code','window','named_browser_search'}:
+    if action == 'file_change':
+        from file_changes import change_file
+        return change_file(argument,FILE_SESSION)
+    if action in {'web_search','website','draft_code','window','named_browser_search','web_read','web_results','web_result','research'}:
         from desktop_tools import dispatch
         return dispatch(action, argument)
     if action == "time":
@@ -244,12 +247,26 @@ def handle_request(text: str, status=print) -> str:
     result = _handle_request(text, status)
     if route_command(text)[0] in {'done', 'quit'}:
         FILE_SESSION.clear()
+        from browser_tools import clear
+        clear()
     else:
         FILE_SESSION.remember(text, result)
     return result
 
 
 def _handle_request(text: str, status) -> str:
+    # File changes always require a concrete preview, never a spoken "yes".
+    import json
+    clean = normalize(text)
+    change = re.fullmatch(r'create (?:a )?folder (.+)', text.strip(), re.I)
+    if change:
+        return execute('file_change',json.dumps({'operation':'mkdir','destination':change.group(1)}))
+    change = re.fullmatch(r'(copy|move|rename) (?:it|that file|the selected file|selected file) to (.+)', text.strip(), re.I)
+    if change:
+        operation,destination = change.groups()
+        if operation.casefold() == 'rename' and FILE_SESSION.selected is not None:
+            destination = str(FILE_SESSION.results[FILE_SESSION.selected].parent/destination)
+        return execute('file_change',json.dumps({'operation':operation.casefold(),'source':'selected','destination':destination}))
     from desktop_tools import parse_desktop, dispatch
     desktop = parse_desktop(text)
     if desktop:

@@ -39,14 +39,17 @@ def browser_search(query, engine='google', browser='browser'):
                  'youtube': 'https://www.youtube.com/results?search_query=',
                  'bing': 'https://www.bing.com/search?q='}
     url = endpoints[engine] + urllib.parse.quote_plus(query)
+    from browser_tools import remember_url
     if browser in {'chrome','edge'}:
         for path in APP_PATHS[browser]:
             if path.is_file():
                 subprocess.Popen([str(path), url])
+                remember_url(url)
                 return f'Opened {engine} search results for {query} in {browser}.'
         return f'I could not find {browser}.'
     if not webbrowser.open(url):
         return 'Windows could not launch the default browser.'
+    remember_url(url)
     return f'Opened {engine} search results for {query}.'
 
 
@@ -63,6 +66,8 @@ def open_website(address):
         raise ValueError('Please give a public HTTPS website address.')
     if not webbrowser.open(address):
         return 'Windows could not open that website.'
+    from browser_tools import remember_url
+    remember_url(address)
     return f'Opening {parsed.hostname}.'
 
 
@@ -134,6 +139,18 @@ def draft_code(request):
 def parse_desktop(text):
     text = re.sub(r'^(?:(?:hey|hello) jarvis[, ]*|please )', '', text.strip(), flags=re.I).rstrip('.!?')
     text = re.sub(r'\s*&\s*', ' and ', text)
+    low = text.casefold()
+    if low in {'read this page','summarize this page','read the page','summarize the page','summarise this page'}:
+        return 'web_read', ''
+    if low in {'list web results','read search results','show web results'}:
+        return 'web_results', ''
+    ref = re.fullmatch(r'open (?:web |search )result (one|two|three|four|five|six|seven|eight|[1-8])', low)
+    if ref:
+        words = ['one','two','three','four','five','six','seven','eight']
+        return 'web_result', ref.group(1) if ref.group(1).isdigit() else str(words.index(ref.group(1))+1)
+    research = re.fullmatch(r'(?:search(?: google)? for|research) (.+?)(?: and (?:summarize|summarise)(?: (?:it|the results))?)', text, re.I)
+    if research:
+        return 'research', 'google|' + research.group(1)
     browser = 'browser'
     named = re.match(r'open (?:the |my )?(google chrome|chrome|microsoft edge|edge) and ', text, re.I)
     if named:
@@ -180,6 +197,16 @@ def parse_desktop(text):
 
 def dispatch(action, argument):
     checkpoint()
+    if action in {'web_read','web_results','web_result'}:
+        from browser_tools import dispatch_browser
+        return dispatch_browser(action,argument)
+    if action == 'research':
+        engine,query = argument.split('|',1)
+        result = browser_search(query,engine)
+        if not result.startswith('Opened '):
+            return result
+        from browser_tools import summarize_page
+        return result + '\n' + summarize_page()
     if action == 'named_browser_search':
         browser, engine, query = argument.split('|', 2)
         return browser_search(query, engine, browser)

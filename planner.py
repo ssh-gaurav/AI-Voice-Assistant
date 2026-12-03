@@ -13,7 +13,7 @@ SCHEMA = {
         "steps": {"type": "array", "maxItems": 3, "items": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["time", "open", "find", "open_latest_pdf", "search_files", "select_newest", "open_result", "web_search", "website", "draft_code", "window"]},
+                "action": {"type": "string", "enum": ["time", "open", "find", "open_latest_pdf", "search_files", "select_newest", "open_result", "web_search", "website", "draft_code", "window", "web_read", "web_results", "web_result", "file_change"]},
                 "argument": {"type": "string"},
             }, "required": ["action", "argument"], "additionalProperties": False,
         }},
@@ -31,6 +31,10 @@ web_search: argument engine|query. Engine google, youtube, or bing. Opens search
 website: argument a public HTTPS address or youtube, google, github, gmail, wikipedia.
 draft_code: argument a short basic programming task. Creates a NEW code draft and opens VS Code. Never runs code or edits existing files.
 window: argument operation|title. Operation focus, minimize, maximize, scroll down, scroll up. Title may be empty for active window.
+web_read: argument "" for last Jarvis-opened page, or a public HTTPS URL. Reads and summarizes in an isolated browser.
+web_results: argument "" for last Jarvis-opened page, or public HTTPS URL. Lists numbered web links.
+web_result: argument web result ID 1 to 8. Opens a listed web link (not a file result).
+file_change: argument a JSON string with operation copy/move/rename/mkdir, source "selected" or file ID, and destination an absolute path. Always requires an on-screen confirmation. Never overwrite. Ask for destination when missing.
 select_newest: argument "". Selects newest from current search results, without opening it.
 open_result: argument current result ID (1 to 5) or selected. Opens a stored result only.
 select_newest always has argument "", not "newest", not "downloads", not a filename.
@@ -60,6 +64,7 @@ Examples: "launch my text editor and tell me the time" -> open notepad, time.
 "show the most recent PDF I downloaded" -> open_latest_pdf downloads.
 "look for invoice files on my desktop" -> find invoice|desktop.
 "delete my downloads" -> no steps, explain unsupported.
+"summarize this page" -> web_read with empty argument.
 """
 
 
@@ -77,6 +82,9 @@ def validate_plan(plan):
             raise ValueError("Invalid argument")
         valid = (
             (action == "time" and arg == "")
+            or (action in {'web_read','web_results'} and (not arg or arg.startswith('https://')))
+            or (action == 'web_result' and arg in {str(i) for i in range(1,9)})
+            or (action == 'file_change' and valid_file_change(arg))
             or (action == 'web_search' and arg.count('|') == 1 and arg.split('|')[0] in {'google','youtube','bing'} and bool(arg.split('|')[1].strip()))
             or (action == 'website' and 0 < len(arg) <= 300)
             or (action == 'draft_code' and bool(arg.strip()))
@@ -95,6 +103,14 @@ def validate_plan(plan):
         if not valid:
             raise ValueError(f"Unsupported action/argument: {action!r}, {arg!r}. Follow the tool definitions exactly.")
     return plan
+
+
+def valid_file_change(argument):
+    try:
+        data = json.loads(argument)
+        return isinstance(data,dict) and data.get('operation') in {'copy','move','rename','mkdir'} and isinstance(data.get('destination'),str) and data.get('source','selected') in {'selected','1','2','3','4','5'}
+    except (ValueError,TypeError):
+        return False
 
 
 def plan_request(text, context=None, observations=None):
