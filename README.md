@@ -1,79 +1,90 @@
-# Jarvis V1
+# Jarvis 1.0 - local Windows voice assistant
 
-## Desktop automation upgrade
+Jarvis listens for **Hey Jarvis**, transcribes locally, handles routine commands directly, and uses **Qwen3 1.7B via Ollama** for flexible requests and bounded tool planning. No paid AI API is used. Web tasks need internet. This is a desktop assistant with defined tools, not unrestricted computer autonomy.
 
-- "Open browser and search for Python tutorials"
-- "Search YouTube for guitar lessons" / "Search for JavaScript on Bing"
-- "Open github.com"
-- "Write a Python program to add two numbers in VS Code"
-- "Open VS Code and write a Python hello world program"
-- "Switch to Notepad" / "Maximize Notepad" / "Minimize this window" / "Scroll down"
-- "Find my resume on my computer" / "Open my resume" / "Open invoice from Downloads"
+## Start and controls
 
-Browser search opens actual search-result pages in the default browser; Jarvis does not yet read those pages, click arbitrary results, fill forms, or submit anything. Window actions require a unique title match or use the current window. Typing still targets the current window. Move the mouse to a screen corner to trigger PyAutoGUI's fail-safe.
+Run **run.bat**, wait for Ready, say **Hey Jarvis**, wait for the beep, then speak. Give another command within 10 seconds or use the text field. **That's all** clears session context; **Stop listening** exits. Normal launches no longer reinstall packages. **start_jarvis.vbs** starts the same interface without a console after setup. Only one GUI instance can run at a time.
 
-Code generation asks local Qwen for a small standalone code draft, creates a NEW file under generated_projects, checks Python syntax, and opens it in VS Code. It does not execute generated code or edit your existing projects. Review generated code before running it. Qwen3 1.7B can make code and planning mistakes. VS Code, Chrome, and Edge are located in normal Windows installation directories.
+- **Listen once:** bypass the wake phrase for the next recording.
+- **Pause mic / Resume mic:** stops/restarts the input stream. Typed commands remain available.
+- **Cancel task:** stops future steps and speech. **Ctrl+Alt+Backspace** works while another app has focus; Escape cancels while Jarvis has focus. Closing Jarvis stops its worker and pointer.
+- Cancellation while waiting for Qwen returns without waiting for its answer. The underlying inference may finish in the background, but its late response cannot execute actions. Already-started native actions/navigation can finish; cancellation does not undo completed work.
+- **Diagnostics:** read-only checks for dependencies, input device, Ollama and model availability.
+- The click-through pointer follows the mouse: yellow listening, blue thinking, green acting, purple speaking. It hides in standby and does not choose click targets.
 
-File opening without a folder and searches mentioning "my computer" now scan local drive roots as well as common folders, up to 200,000 files or 30 seconds. Explicit folder searches remain limited to 10,000 files. The five newest matching supported files are retained, and a hit may be omitted when the scan limit is reached. Source files open in VS Code instead of executing them. System folders, AppData, hidden folders, symlinks/junctions, other Windows profiles, and common credential filenames are excluded. This is a filename/path policy: it cannot recognize every secret document by content. Add any personal sensitive folders to the local privacy_config.json excluded_paths list before broad searches. The config and generated code are excluded from Git.
+## Commands
 
-Example privacy_config.json (use your real folder path):
+| Task | Examples |
+| --- | --- |
+| Help/time/date | Help; What is the time?; What is today's date? |
+| Applications | Open Notepad; Open Calculator; Open Chrome; Open VS Code |
+| Browser search | Open browser and search for Python tutorials; Open Google Chrome & search YouTube; Search YouTube for guitar lessons; Search for laptops on Bing |
+| Website | Open github.com; Open YouTube |
+| Read public pages | After a Jarvis search/open: Summarize this page; List web results; Open web result two. Or: Search for Python lists and summarize the results. |
+| Find/open files | Find my resume in Downloads; Open CRC from Downloads; From Downloads open CRC; Open my resume on my computer |
+| File follow-ups | Which one is newest?; Open that one; Open number two |
+| Latest PDF | Open the latest PDF in Downloads |
+| Window control | Switch to Notepad; Maximize Notepad; Minimize this window; Scroll down |
+| Dictation | Type Hello World into the active app; ASCII only. Terminal/Jarvis windows are blocked. |
+| Code drafts | Write a Python program to add two numbers in VS Code; Open VS Code and write a Python hello world program |
+| Confirmed changes | Select a file first, then Rename it to notes.txt; Copy it to D:/Reports/copy.txt; Move it to D:/Reports/notes.txt. Or Create folder D:/Reports. |
 
-```json
-{"excluded_paths": ["D:/PrivateDocuments"]}
-```
+The paths above are examples. Use typed input for precise Windows paths. Destination parents must already exist. Every file change needs the **Approve exact file change** button after showing exact paths and operation; saying yes does not approve it. Approval expires after 60 seconds. Existing files are never overwritten. Deletion is not implemented. Cross-drive copies are hash-verified before a move removes its original. Cancellation before committing a copy removes its temporary file; prior task steps may already have completed.
 
-A local Windows voice assistant prototype. Say **"Hey Jarvis"**, wait for the beep, then say a supported command. After each answer, you can give another command within 10 seconds without repeating the wake phrase. Wake-word detection and speech transcription run on this PC.
+## Browser behavior
 
-## Run
+Jarvis remembers the last URL it opened. Reading uses a separate ephemeral headless Microsoft Edge context via Playwright, without your signed-in profile or cookies. It extracts visible text and up to eight useful links. Qwen summarizes locally, with the source URL displayed. Search summaries describe visible snippets, not independently verified full articles.
 
-Double-click `run.bat`. On the first run, it creates a Python virtual environment, installs dependencies, and downloads the wake-word and speech models. An internet connection is required for that first setup. Later runs use the cached models.
+It cannot read a tab you opened yourself unless you supply its public HTTPS URL. Login, consent, CAPTCHA and permission barriers can prevent reading. Jarvis does not bypass them, fill forms, make purchases, send messages or automatically download files. Numbered web results and file results are separate.
 
-Keep the small Jarvis window open. Windows must allow desktop apps to access the microphone. Close the window or say "stop listening" after the wake cue to end the app.
+## Files, privacy and memory
 
-## Supported commands
+Explicit-folder searches scan up to 10,000 files. Searches without a folder or mentioning your computer scan common folders and local drive roots, up to 200,000 files or 30 seconds. Only five newest filename matches are retained. A limited scan is not proof a file does not exist.
 
-- "Open Notepad"
-- "Open my resume from Documents" (searches supported document types; if several match, choose with "open number two")
-- "Open invoice" (searches Downloads, Documents, and Desktop; bounded to 10,000 files)
-- "Open Calculator"
-- "Open browser"
-- "Open VS Code" (requires the `code` command on PATH)
-- "What is the time?"
-- "Find invoice in Downloads" (also Desktop or Documents; searches up to 10,000 files and shows the first 10 matches)
-- "Find the newest PDF in Downloads and open it" (also "Open my latest PDF")
-- "Type hello world" (types into the active window; ASCII text only)
-- "Stop listening"
-- "That's all" (ends the follow-up window and returns to waiting for "Hey Jarvis")
+Supported types include PDF, Office/OpenDocument files, text, Markdown, common images/audio/video, and common source formats. Search matches filenames, not document contents. Executables/installers are not opened. Python/JavaScript/HTML/CSS/JSON/XML open in VS Code rather than executing.
 
-After the wake phrase, pause until the beep before speaking the command. The wake model recognizes **"Hey Jarvis"**; "Hello Jarvis" is not guaranteed to activate it.
+System/AppData/hidden directories, junctions/symlinks, other profiles and common credential names are excluded. This is a path/name policy, not a content classifier. Add sensitive folders to local **privacy_config.json** before broad searches. Its structure is an object with an excluded_paths array of absolute directory paths. See privacy_config.example.json.
 
-## Local Qwen planner
+The policy is checked again before opening/changing a file. Invalid configuration blocks access rather than ignoring the policy. Local configuration is excluded from Git.
 
-File searches now return structured results remembered during the current session. Try "Find my resume in Downloads", "Which one is the newest?", then "Open that one". The newest choice uses file modification time. "That's all" clears recent conversation, search results, and selection; closing Jarvis also clears them. A listening timeout keeps that context available for the next wake phrase. No conversation database is saved, although the existing diagnostic log still records transcripts.
+Recent context stays in RAM: six exchanges, file results and selection. That's all or restart clears it. No conversation database is saved. The GUI shows a bounded transcript. New diagnostic logs record action/error information rather than routine speech transcripts; older-version logs may contain transcripts. Logs rotate and are excluded from Git.
 
-Qwen can call search_files, select_newest, and open_result one at a time, receiving actual results before deciding its next step. Other tools remain validated. The loop stops after four actions or a repeated tool call. Searches retain the five newest matching supported files within the 10,000-file scan limit. The selected result is rechecked before opening. Recent context is limited to six exchanges; the model still unloads after each inference to save RAM.
+## Code drafts
 
-Install Ollama and download `qwen3:1.7b` with `ollama pull qwen3:1.7b`. Keep the Ollama service running. Requests outside the fixed command list are sent only to the local Ollama endpoint. No paid API is used.
+Qwen creates one small standalone file under a new **generated_projects** subfolder. Python drafts receive a syntax check, then open in VS Code. Drafts are **not executed**; syntax validity does not prove correctness or safety. Review before running. Jarvis does not edit existing projects, install code dependencies or run generated shell commands. Generated code is excluded from Git.
 
-Try "Launch my text editor and tell me the time" or "Show the most recent PDF I downloaded". The planner can choose up to three actions: open an allowed app, report time, search filenames in Desktop/Documents/Downloads, or open the latest PDF in Downloads. It cannot open arbitrary search results or move/delete files. Each proposed action is validated before execution.
+## Setup on another Windows PC
 
-The model unloads after each response to release memory, so the next request may take longer to load. Basic commands work without Ollama. Test planning from a terminal with `.venv\Scripts\python.exe app.py --text "Show the most recent PDF I downloaded"` (this executes the requested action).
+Requires Python 3.11, Windows audio/speech support, a microphone, installed Edge for page reading, and Ollama for AI requests. VS Code is needed for code/source opening.
 
-## Troubleshooting
+1. Download the repository without .venv, models or logs.
+2. Run **setup.bat** once. It creates a virtual environment, installs **requirements-lock.txt**, and downloads Whisper base and Hey Jarvis models. Internet is required for setup.
+3. Install/start Ollama and run **setup_model.bat** to download qwen3:1.7b (about 1.4 GB).
+4. Run **diagnostics.bat**, then **run.bat**.
 
-- Run `run.bat` in a PowerShell window to see errors. Errors are also written to `assistant.log`.
-- If the wake word is not detected, check the Windows microphone permission and selected default input device. You can test transcription without the wake model with ` .venv\Scripts\python.exe app.py --once`.
-- Test command routing without a microphone using ` .venv\Scripts\python.exe app.py --text "what is the time"`.
-- If a microphone is occupied by another app, close that app and restart Jarvis.
-- If wake detection triggers too often, raise `WAKE_THRESHOLD` in `app.py`; if it misses your voice, lower it slightly.
+No extra Playwright browser download is needed: the reader uses installed Edge. Basic voice commands work offline after setup. Ollama being unavailable does not prevent routine commands.
 
-## Version 1 limits
+Copy **settings.example.json** to **settings.json** to adjust microphone_device, speech_threshold, wake_threshold, cpu_threads, followup_seconds or pointer_enabled. Restart after changes. List devices with the sounddevice module. **run.bat --no-mic** provides typed mode without loading speech models or accessing the mic.
 
-General file opening supports PDF, text, Markdown, DOCX, XLSX, CSV, PPTX, PNG, JPG, MP3 and MP4 files. It uses filename matching and the default Windows application. It does not search entire drives or file contents. Numbered file choices stay in memory until "That's all" or restart. See PROJECT_GOAL.md for the broader automation direction.
+Optional Windows sign-in startup is **not enabled**. Run startup.ps1 from PowerShell to enable it; pass -Disable to remove the shortcut. Consider microphone startup behavior before enabling it.
 
-The command set is fixed. The newest-PDF command searches Downloads and its subfolders, then opens the most recently modified PDF with your default PDF app. It scans at most 10,000 files. UI typing depends on which window is active; select the target window before speaking the command. The spoken response confirms an action was launched, but some external apps may take time to open. Cloud planning, coding edits, study workflows, and broad multi-step automation are future additions.
+## Verification and troubleshooting
 
-## Sources
+Run the virtual environment's Python with -m unittest -q for tests, app.py --doctor for diagnostics, or -m pip check for dependency consistency.
 
-- [openWakeWord](https://github.com/dscripka/openWakeWord)
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+Tests use temporary fixtures and mock external actions, not personal files. **app.py --text** executes a supplied command; file changes are declined because no GUI approval is present. Use it only when you intend the action.
+
+- Voice unavailable: typed commands remain usable. Use Diagnostics, check the selected microphone and existing Windows permissions, then rerun setup if models are missing.
+- Wake misses: use Listen once, then tune thresholds with your actual voice.
+- No AI response: start Ollama; check its model list includes qwen3:1.7b. Cancel a slow request.
+- Browser read fails: try another public URL. Completing login manually in your browser does not grant Jarvis's isolated reader that login.
+- App opening fails: check its standard Windows installation path. Technical errors appear in assistant.log; model setup errors are in model-download.log/model-error.log.
+
+Qwen3 1.7B can misunderstand complex tasks. Unsupported actions are rejected rather than converted into arbitrary shell execution. Planning has a six-tool limit and a three-minute budget checked between calls; individual inference/browser calls have their own timeouts. Real voice accuracy depends on the microphone, room and accent.
+
+## Architecture
+
+app.py owns the voice loop, worker, UI and routing. task_control.py enforces cancellation/confirmation. planner.py and ollama_client.py handle local inference. file_actions.py owns privacy-aware search and result memory; file_changes.py handles confirmed modifications. desktop_tools.py launches apps/searches and drafts code. browser_tools.py reads public pages. speech_output.py uses Windows SAPI. jarvis_pointer.py displays activity. diagnostics.py reports local health.
+
+References: [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [openWakeWord](https://github.com/dscripka/openWakeWord), [Ollama](https://docs.ollama.com/), [Playwright Edge support](https://playwright.dev/python/docs/browsers).

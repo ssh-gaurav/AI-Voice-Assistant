@@ -106,3 +106,37 @@ class ChangeTests(unittest.TestCase):
             self.assertTrue((root/'renamed.txt').exists())
             with self.assertRaises(ValueError):
                 change_file(json.dumps({'operation':'mkdir','destination':str(root/'secrets')}),session)
+
+
+class BrowserTests(unittest.TestCase):
+    def test_browser_routes(self):
+        self.assertEqual(parse_desktop('read this page'),('web_read',''))
+        self.assertEqual(parse_desktop('open web result two'),('web_result','2'))
+        self.assertEqual(parse_desktop('search for Python and summarize the results'),('research','google|Python'))
+        self.assertEqual(parse_desktop('list web results'),('web_results',''))
+
+    def test_only_public_https(self):
+        with patch('browser_tools.public_host',return_value=False):
+            for url in ['file:///C:/Windows/win.ini','http://example.com','https://127.0.0.1','https://name:pass@example.com']:
+                with self.assertRaises(ValueError):
+                    public_url(url)
+        with patch('browser_tools.public_host',return_value=True):
+            self.assertEqual(public_url('https://example.com'),'https://example.com')
+
+    def test_invalid_file_change_plan_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_plan({'message':'','steps':[{'action':'file_change','argument':'{"operation":"delete","destination":"C:/"}'}]})
+
+    def test_cancelled_plan_never_executes(self):
+        control=TaskControl()
+        token=CURRENT.set(control)
+        executed=[]
+        def plan(*args,**kwargs):
+            control.cancelled.set()
+            return {'message':'','steps':[{'action':'open','argument':'notepad'}]}
+        try:
+            with self.assertRaises(Cancelled):
+                run_tools('open',FileSession(opener=lambda _:None),lambda *a:executed.append(a),lambda _:None,plan)
+            self.assertEqual(executed,[])
+        finally:
+            CURRENT.reset(token)
