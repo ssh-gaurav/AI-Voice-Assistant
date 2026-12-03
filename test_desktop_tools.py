@@ -32,8 +32,9 @@ class DesktopTests(unittest.TestCase):
             path=save_code({'filename':'hello.py','content':'print("Hello")'}, root)
             self.assertTrue(path.is_relative_to(root))
             self.assertEqual(path.read_text(), 'print("Hello")')
-            with self.assertRaises((FileExistsError,ValueError)):
-                save_code({'filename':'hello.py','content':'print("different")'}, root)
+            second = save_code({'filename':'hello.py','content':'print("different")'}, root)
+            self.assertNotEqual(path,second)
+            self.assertEqual(path.read_text(),'print("Hello")')
             with self.assertRaises(ValueError):
                 save_code({'filename':'../escape.py','content':'print(1)'}, root)
             with self.assertRaises(SyntaxError):

@@ -1,0 +1,8 @@
+{
+  "microphone_device": null,
+  "speech_threshold": 350,
+  "wake_threshold": 0.5,
+  "cpu_threads": 4,
+  "followup_seconds": 10,
+  "pointer_enabled": true
+}

@@ -5,10 +5,12 @@ import os
 import re
 import subprocess
 import time
+import uuid
 import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
+from task_control import checkpoint, wait_for_request
 
 WORKSPACE = Path(__file__).resolve().parent / 'generated_projects'
 APP_PATHS = {
@@ -21,6 +23,7 @@ APP_PATHS = {
 
 
 def launch_app(name, file=None):
+    checkpoint()
     for path in APP_PATHS.get(name, []):
         if path.is_file():
             subprocess.Popen([str(path)] + ([str(file)] if file else []))
@@ -29,6 +32,7 @@ def launch_app(name, file=None):
 
 
 def browser_search(query, engine='google', browser='browser'):
+    checkpoint()
     if not query.strip() or len(query) > 500:
         raise ValueError('Provide a short search query.')
     endpoints = {'google': 'https://www.google.com/search?q=',
@@ -47,6 +51,7 @@ def browser_search(query, engine='google', browser='browser'):
 
 
 def open_website(address):
+    checkpoint()
     address = address.strip()
     aliases = {'youtube':'youtube.com', 'google':'google.com', 'github':'github.com',
                'gmail':'mail.google.com', 'wikipedia':'wikipedia.org'}
@@ -62,6 +67,7 @@ def open_website(address):
 
 
 def window_action(action, target=''):
+    checkpoint()
     import pyautogui as gui
     import pygetwindow as windows
     gui.FAILSAFE = True
@@ -99,7 +105,7 @@ def save_code(data, workspace=WORKSPACE):
         raise ValueError('Invalid or oversized code')
     if name.endswith('.py'):
         ast.parse(content)  # Syntax check only; generated code is not executed.
-    folder = workspace / time.strftime('%Y%m%d-%H%M%S')
+    folder = workspace / (time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6])
     folder.mkdir(parents=True, exist_ok=True)
     path = folder/name
     with path.open('x', encoding='utf-8') as output:
@@ -116,8 +122,11 @@ def draft_code(request):
                'messages':[{'role':'system','content':'Write a small, self-contained beginner program for the user. Return JSON filename and content only. Use a simple .py, .html, .css, .js, or .txt filename. No markdown fences. No commands that install dependencies. No shell execution, file deletion, credential access, or network requests. Prefer Python standard library or standalone HTML. The file is a draft and will not be executed.'},
                            {'role':'user','content':request[:1500]}]}
     req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=180) as response:
-        data = json.loads(json.load(response)['message']['content'])
+    def fetch():
+        with urllib.request.urlopen(req, timeout=180) as response:
+            return json.loads(json.load(response)['message']['content'])
+    data = wait_for_request(fetch)
+    checkpoint()
     path = save_code(data)
     return f'Created a code draft: {path.name}. It has not been executed.\n{path}\n' + launch_app('vs code', path)
 
@@ -170,6 +179,7 @@ def parse_desktop(text):
 
 
 def dispatch(action, argument):
+    checkpoint()
     if action == 'named_browser_search':
         browser, engine, query = argument.split('|', 2)
         return browser_search(query, engine, browser)

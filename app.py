@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import queue
 import re
@@ -20,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 from file_actions import FileSession, permitted
+from task_control import TaskControl, CURRENT, Cancelled, checkpoint
+from settings import load_settings
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -29,12 +32,13 @@ FRAME_SAMPLES = 1280  # 80 ms, as recommended by openWakeWord.
 WAKE_THRESHOLD = 0.5
 FOLLOWUP_SECONDS = 10
 FILE_SESSION = FileSession()
+SETTINGS = load_settings()
+FOLLOWUP_SECONDS = SETTINGS['followup_seconds']
 
 logging.basicConfig(
-    filename=LOG_FILE,
+    handlers=[RotatingFileHandler(LOG_FILE,maxBytes=1_000_000,backupCount=2,encoding='utf-8')],
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
-    encoding="utf-8",
 )
 
 
@@ -54,6 +58,12 @@ def route_command(text: str) -> tuple[str, str]:
         return "quit", ""
     if text in {"that's all", "that is all", "thanks jarvis", "thank you jarvis"}:
         return "done", ""
+    if text in {'hello','hi','hey jarvis'}:
+        return 'greeting',''
+    if text in {'help','what can you do','show commands'}:
+        return 'help',''
+    if text in {"what is today's date", "what's today's date",'today date','tell me the date'}:
+        return 'date',''
     if re.fullmatch(r"(?:and )?(what(?:'s| is) the time|tell me the time|current time)", text):
         return "time", ""
     if re.fullmatch(
@@ -146,7 +156,14 @@ def newest_pdf(root: Path) -> Path | None:
 
 
 def execute(action: str, argument: str) -> str:
-    if action in {'web_search','website','draft_code','window'}:
+    checkpoint()
+    if action == 'greeting':
+        return 'Hello. Tell me what you want to do, or say help for examples.'
+    if action == 'help':
+        return 'Try: search Google for a topic; find my resume; open that one; write a Python program; maximize Notepad. File changes need approval. Use Cancel task or Ctrl+Alt+Backspace to stop.'
+    if action == 'date':
+        return datetime.now().strftime('Today is %A, %d %B %Y.')
+    if action in {'web_search','website','draft_code','window','named_browser_search'}:
         from desktop_tools import dispatch
         return dispatch(action, argument)
     if action == "time":
@@ -223,6 +240,7 @@ def save_wav(samples: np.ndarray) -> Path:
 
 
 def handle_request(text: str, status=print) -> str:
+    checkpoint()
     result = _handle_request(text, status)
     if route_command(text)[0] in {'done', 'quit'}:
         FILE_SESSION.clear()
@@ -238,6 +256,8 @@ def _handle_request(text: str, status) -> str:
         status('Working: ' + desktop[0])
         try:
             return dispatch(*desktop)
+        except Cancelled:
+            raise
         except Exception as exc:
             logging.exception('Desktop action failed')
             return f'I could not complete that action: {exc}'
@@ -264,6 +284,8 @@ def _handle_request(text: str, status) -> str:
     except ValueError:
         logging.exception("Local planner proposed an invalid action")
         return "I could not turn that request into a supported action. Please rephrase or name the file and folder."
+    except Cancelled:
+        raise
     except Exception:
         logging.exception("Local planner failed")
         return "The local planner is unavailable. Check Ollama is running with qwen3:1.7b installed. Basic commands still work."
@@ -276,152 +298,330 @@ def record_command(audio_queue: queue.Queue[np.ndarray], status, max_seconds: in
     heard_speech = False
     speech_frames = 0
     quiet_frames = 0
-    for _ in range(int(max_seconds * SAMPLE_RATE / FRAME_SAMPLES)):
+    speech_started = None
+    for frame_number in range(int((max_seconds+12) * SAMPLE_RATE / FRAME_SAMPLES)):
+        checkpoint()
         try:
             frame = audio_queue.get(timeout=1.0)
         except queue.Empty:
             break
         chunks.append(frame)
         rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
-        if rms > 350:
+        if rms > SETTINGS['speech_threshold']:
             speech_frames += 1
             if speech_frames >= 3:
                 heard_speech = True
+                if speech_started is None:
+                    speech_started = frame_number
             quiet_frames = 0
         elif heard_speech:
             quiet_frames += 1
+        else:
+            speech_frames = 0
+        if not heard_speech and frame_number >= int(max_seconds*SAMPLE_RATE/FRAME_SAMPLES)-1:
+            break
+        if speech_started is not None and frame_number-speech_started >= int(12*SAMPLE_RATE/FRAME_SAMPLES):
+            break
         if heard_speech and quiet_frames >= 12:
             break
     return np.concatenate(chunks) if heard_speech else np.empty(0, dtype=np.int16)
 
 
-def voice_loop(status, stop_event: threading.Event, no_wake: bool = False) -> None:
+
+def voice_loop(status, stop_event: threading.Event, no_wake=False, control=None, no_mic=False):
+    control = control or TaskControl()
+    token = CURRENT.set(control)
+    stream = None
+    speech_model = wake_model = None
+    audio_queue = queue.Queue(maxsize=150)
+    followup = False
     try:
-        import sounddevice as sd
-        from faster_whisper import WhisperModel
-        from speech_output import speak
-
-        status("Loading local speech model...")
-        speech_model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=4)
-        wake_model = None
-        if not no_wake:
-            status("Loading Hey Jarvis detector...")
-            import openwakeword
-            from openwakeword.model import Model
-
-            openwakeword.utils.download_models(["hey_jarvis"])
-            wake_model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
-        audio_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
-
-        def callback(indata, frames, timestamp, callback_status):
-            if callback_status:
-                logging.warning("Audio status: %s", callback_status)
+        if not no_mic:
             try:
-                audio_queue.put_nowait(indata[:, 0].copy())
-            except queue.Full:
-                pass
-
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME_SAMPLES, callback=callback):
-            status("Ready. Say 'Hey Jarvis'." if wake_model else "Ready. Recording one command.")
-            followup = False
-            while not stop_event.is_set():
-                if wake_model and not followup:
+                import sounddevice as sd
+                from faster_whisper import WhisperModel
+                from openwakeword.model import Model
+                status('Loading cached speech and wake models...')
+                speech_model = WhisperModel('base', device='cpu', compute_type='int8',
+                                           cpu_threads=SETTINGS['cpu_threads'], local_files_only=True)
+                if not no_wake:
+                    wake_model = Model(wakeword_models=['hey_jarvis'],inference_framework='onnx')
+                def callback(indata, frames, timestamp, callback_status):
+                    if control.paused.is_set():
+                        return
                     try:
-                        frame = audio_queue.get(timeout=0.3)
-                    except queue.Empty:
-                        continue
-                    scores = wake_model.predict(frame)
-                    if max(scores.values(), default=0) < WAKE_THRESHOLD:
-                        continue
-                    wake_model.reset()
-                    status("Wake word detected. Speak after the beep.")
-                    import winsound
-                    winsound.Beep(880, 120)
-                    time.sleep(0.35)  # Keep the beep and its echo out of the command.
-                    while not audio_queue.empty():
-                        audio_queue.get_nowait()
-                samples = record_command(audio_queue, status, FOLLOWUP_SECONDS if followup else 8)
-                if samples.size < SAMPLE_RATE // 3:
-                    followup = False
-                    status("Ready. Say 'Hey Jarvis'.")
-                    continue
-                path = save_wav(samples)
+                        audio_queue.put_nowait(indata[:,0].copy())
+                    except queue.Full:
+                        pass
+                stream=sd.InputStream(samplerate=SAMPLE_RATE,channels=1,dtype='int16',
+                                      blocksize=FRAME_SAMPLES,device=SETTINGS['microphone_device'],callback=callback)
+                stream.start()
+            except Exception as exc:
+                logging.exception('Voice initialization failed')
+                if stream:
+                    stream.close()
+                stream=None
+                status(f'Voice unavailable: {exc}. Typed commands still work. Run setup.bat or Diagnostics.')
+        status("Ready. Say 'Hey Jarvis' or type a command." if stream else 'Ready. Type a command; microphone is unavailable or disabled.')
+        while not stop_event.is_set():
+            if control.cancelled.is_set():
+                control.cancelled.clear()
+                followup=False
+                while not audio_queue.empty():
+                    audio_queue.get_nowait()
+                status("Task cancelled. Ready. Say 'Hey Jarvis' or type a command.")
+            if stream:
                 try:
-                    status("Transcribing...")
-                    segments, _ = speech_model.transcribe(str(path), beam_size=3, vad_filter=False)
-                    transcript = " ".join(s.text.strip() for s in segments).strip()
-                finally:
-                    path.unlink(missing_ok=True)
-                if not transcript:
-                    followup = False
-                    status("I did not catch that. Say 'Hey Jarvis' to try again.")
-                    continue
-                action, argument = route_command(transcript)
-                status("Heard: " + transcript)
-                logging.info("Transcript=%r action=%s", transcript, action)
-                result = handle_request(transcript, status)
+                    if control.paused.is_set() and stream.active:
+                        stream.stop()
+                        status('Microphone paused. Typed commands still work.')
+                    elif not control.paused.is_set() and not stream.active:
+                        stream.start()
+                        status("Ready. Say 'Hey Jarvis'.")
+                except Exception as exc:
+                    stream.close()
+                    stream=None
+                    status(f'Voice unavailable: {exc}. Typed commands still work.')
+            try:
+                transcript=control.commands.get_nowait()
+            except queue.Empty:
+                transcript=None
+            if transcript is None and (not stream or control.paused.is_set()):
+                stop_event.wait(.1)
+                continue
+            try:
+                if transcript is None:
+                    manual=control.listen_once.is_set()
+                    if manual:
+                        control.listen_once.clear()
+                    if wake_model and not followup and not manual:
+                        try:
+                            frame=audio_queue.get(timeout=.2)
+                        except queue.Empty:
+                            continue
+                        scores=wake_model.predict(frame)
+                        if max(scores.values(),default=0)<SETTINGS['wake_threshold']:
+                            continue
+                        wake_model.reset()
+                    if not followup:
+                        status('Wake word detected. Speak after the beep.')
+                        import winsound
+                        winsound.Beep(880,120)
+                        stop_event.wait(.35)
+                        while not audio_queue.empty():
+                            audio_queue.get_nowait()
+                    control.active.set()
+                    samples=record_command(audio_queue,status,FOLLOWUP_SECONDS if followup else 8)
+                    if samples.size < SAMPLE_RATE//3:
+                        followup=False
+                        status("Ready. Say 'Hey Jarvis'.")
+                        continue
+                    path=save_wav(samples)
+                    try:
+                        status('Transcribing...')
+                        segments,_=speech_model.transcribe(str(path),beam_size=3,vad_filter=False)
+                        transcript=' '.join(segment.text.strip() for segment in segments).strip()
+                    finally:
+                        path.unlink(missing_ok=True)
+                    checkpoint()
+                    if not transcript:
+                        followup=False
+                        status("I did not catch that. Ready. Say 'Hey Jarvis'.")
+                        continue
+                control.active.set()
+                status('Heard: '+transcript)
+                action,_=route_command(transcript)
+                logging.info('Command routed: %s',action)
+                result=handle_request(transcript,status)
+                checkpoint()
                 status(result)
+                from speech_output import speak
                 try:
-                    speak(result)
+                    status('Speaking...')
+                    speak(result,control.cancelled)
                 except Exception:
-                    logging.exception("Speech output failed")
-                if action == "quit" or no_wake:
+                    logging.exception('Speech failed')
+                checkpoint()
+                if action=='quit' or no_wake:
                     stop_event.set()
                 else:
-                    while not audio_queue.empty():
-                        audio_queue.get_nowait()
-                    followup = action != "done"
-                    status(result + (f"\n\nYou can say another command now ({FOLLOWUP_SECONDS} seconds)." if followup else "\n\nReady. Say 'Hey Jarvis'."))
-    except Exception as exc:
-        logging.exception("Assistant failed")
-        status(f"Error: {exc}. See assistant.log.")
+                    followup=action!='done'
+                    status(result+(f'\n\nYou can say another command now ({FOLLOWUP_SECONDS} seconds).' if followup and stream and not control.paused.is_set() else "\n\nReady. Say 'Hey Jarvis' or type a command."))
+            except Cancelled:
+                followup=False
+                status('Task cancelled. Completed actions are not undone.')
+            except Exception as exc:
+                followup=False
+                logging.exception('Request failed')
+                status(f'Action failed: {exc}. You can try another command.')
+            finally:
+                control.active.clear()
+                while not audio_queue.empty():
+                    audio_queue.get_nowait()
+    finally:
+        if stream:
+            stream.close()
+        CURRENT.reset(token)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--once", action="store_true", help="Record one command without wake word")
-    parser.add_argument("--text", help="Run a text command without microphone, for testing")
-    args = parser.parse_args()
+def main():
+    if sys.stdout and hasattr(sys.stdout,'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8',errors='replace')
+    parser=argparse.ArgumentParser(description='Jarvis local Windows voice assistant')
+    parser.add_argument('--once',action='store_true')
+    parser.add_argument('--text',help='Execute one text command; UI confirmations are declined')
+    parser.add_argument('--no-mic',action='store_true',help='Typed-command mode without microphone/models')
+    parser.add_argument('--doctor',action='store_true',help='Print diagnostics without listening')
+    args=parser.parse_args()
+    if args.doctor:
+        from diagnostics import report
+        print(report())
+        return
     if args.text is not None:
-        action, argument = route_command(args.text)
-        print(f"Action: {action}; argument: {argument}")
-        print(handle_request(args.text))
+        try:
+            print(handle_request(args.text))
+        except Exception as exc:
+            print(f'Action failed: {exc}')
+            raise SystemExit(1)
         return
     import tkinter as tk
-
-    root = tk.Tk()
-    root.title("Jarvis V1")
-    root.geometry("560x220")
-    root.configure(bg="#102a43")
-    label = tk.Label(root, text="Starting...", bg="#102a43", fg="white", font=("Segoe UI", 12), wraplength=510, justify="left")
-    label.pack(padx=22, pady=25, anchor="w")
-    hint = tk.Label(root, text="Say 'Hey Jarvis', wait for the beep, then speak. Close this window to stop.", bg="#102a43", fg="#9fb3c8", wraplength=510, justify="left")
-    hint.pack(padx=22, anchor="w")
-    messages: queue.Queue[str] = queue.Queue()
-    stop_event = threading.Event()
-
-    def status(message: str) -> None:
-        messages.put(message)
-        print(message, flush=True)
-
-    def poll() -> None:
-        while not messages.empty():
-            label.config(text=messages.get_nowait())
-        if stop_event.is_set():
-            root.after(1000, root.destroy)
+    from tkinter import scrolledtext
+    import win32api
+    import win32event
+    mutex=win32event.CreateMutex(None,False,'Local\\JarvisVoiceAssistantDesktop')
+    if win32api.GetLastError()==183:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0,'Jarvis is already running. Open its existing window.','Jarvis',64)
+        return
+    root=tk.Tk()
+    root.title('Jarvis V1')
+    root.geometry('780x660')
+    root.minsize(640,540)
+    root.configure(bg='#102a43')
+    control=TaskControl()
+    stop_event=threading.Event()
+    messages=queue.Queue()
+    pointer=None
+    if SETTINGS['pointer_enabled']:
+        try:
+            from jarvis_pointer import JarvisPointer
+            pointer=JarvisPointer(root)
+        except Exception:
+            logging.exception('Pointer unavailable')
+    state=tk.Label(root,text='Starting...',bg='#102a43',fg='#9fddeb',font=('Segoe UI',12),wraplength=740,justify='left')
+    state.pack(fill='x',padx=16,pady=12)
+    history=scrolledtext.ScrolledText(root,wrap='word',font=('Segoe UI',10),height=15,state='disabled',bg='#173b56',fg='white')
+    history.pack(fill='both',expand=True,padx=16)
+    def append(message):
+        history.configure(state='normal')
+        history.insert('end',message+'\n\n')
+        # Bound the visible session history as well as planner memory.
+        if int(history.index('end-1c').split('.')[0])>300:
+            history.delete('1.0','60.0')
+        history.see('end')
+        history.configure(state='disabled')
+    confirm_frame=tk.Frame(root,bg='#314e64')
+    preview=tk.Text(confirm_frame,height=5,wrap='word',font=('Segoe UI',9))
+    preview.pack(fill='x')
+    pending=[None]
+    def approve(value):
+        if pending[0]:
+            pending[0]['approved']=value
+            pending[0]['ready'].set()
+            pending[0]=None
+        confirm_frame.pack_forget()
+    tk.Button(confirm_frame,text='Approve exact file change',command=lambda:approve(True)).pack(side='left',padx=5,pady=5)
+    tk.Button(confirm_frame,text='Reject',command=lambda:approve(False)).pack(side='left',padx=5,pady=5)
+    entry=tk.Entry(root,font=('Segoe UI',12))
+    entry.pack(fill='x',padx=16,pady=10)
+    entry.focus_set()
+    def status(message):
+        messages.put(str(message))
+        print(message,flush=True)
+    def submit(event=None):
+        text=entry.get().strip()
+        if not text:
+            return
+        if control.active.is_set() or not control.commands.empty():
+            status('Wait for the current task or press Cancel task.')
+            return
+        entry.delete(0,'end')
+        control.commands.put_nowait(text)
+    entry.bind('<Return>',submit)
+    controls=tk.Frame(root,bg='#102a43')
+    controls.pack(fill='x',padx=16,pady=5)
+    def cancel():
+        control.cancelled.set()
+        approve(False)
+        state.config(text='Cancelling task...')
+    def pause():
+        if control.paused.is_set():
+            control.paused.clear()
+            pause_button.config(text='Pause mic')
         else:
-            root.after(100, poll)
-
-    def close() -> None:
+            control.paused.set()
+            cancel()
+            pause_button.config(text='Resume mic')
+    def listen():
+        if control.active.is_set():
+            return
+        control.paused.clear()
+        pause_button.config(text='Pause mic')
+        control.listen_once.set()
+    tk.Button(controls,text='Send command',command=submit).pack(side='left',padx=3)
+    tk.Button(controls,text='Listen once',command=listen).pack(side='left',padx=3)
+    pause_button=tk.Button(controls,text='Pause mic',command=pause)
+    pause_button.pack(side='left',padx=3)
+    tk.Button(controls,text='Cancel task',command=cancel,bg='#f5b7b1').pack(side='left',padx=3)
+    def diagnostics():
+        def check():
+            from diagnostics import report
+            status(report())
+        threading.Thread(target=check,daemon=True).start()
+    tk.Button(controls,text='Diagnostics',command=diagnostics).pack(side='left',padx=3)
+    tk.Label(root,text='Say Hey Jarvis, wait for the beep, then speak. Ctrl+Alt+Backspace cancels a task.\nFile changes require the on-screen approval button. Close this window to stop.',bg='#102a43',fg='#9fb3c8',wraplength=740,justify='left').pack(fill='x',padx=16,pady=8)
+    previous=['']
+    def poll():
+        from jarvis_pointer import phase_for_status
+        import ctypes
+        keys=ctypes.windll.user32.GetAsyncKeyState
+        if all(keys(k)&0x8000 for k in (0x11,0x12,0x08)):
+            cancel()
+        while not messages.empty():
+            message=messages.get_nowait()
+            state.config(text=message[:250])
+            if pointer:
+                pointer.set_phase(phase_for_status(message))
+            if message!=previous[0] and not message.startswith(('Listening','Speaking','Ready.','Transcribing','Loading','Thinking','Action:')):
+                append(message)
+            previous[0]=message
+        if pending[0] and pending[0]['ready'].is_set():
+            approve(False)
+        if pending[0] is None and not control.confirmations.empty():
+            item=control.confirmations.get_nowait()
+            if not item['ready'].is_set() and not control.cancelled.is_set():
+                pending[0]=item
+                preview.delete('1.0','end')
+                preview.insert('1.0',item['preview'])
+                confirm_frame.pack(fill='x',padx=16,pady=5,before=entry)
+        if stop_event.is_set():
+            root.after(1000,close)
+        else:
+            root.after(100,poll)
+    def close():
         stop_event.set()
+        control.cancelled.set()
+        approve(False)
+        if pointer:
+            pointer.close()
         root.destroy()
-
-    root.protocol("WM_DELETE_WINDOW", close)
-    worker = threading.Thread(target=voice_loop, args=(status, stop_event, args.once), daemon=True)
-    worker.start()
+        win32api.CloseHandle(mutex)
+    root.protocol('WM_DELETE_WINDOW',close)
+    root.bind('<Escape>',lambda event:cancel())
+    threading.Thread(target=voice_loop,args=(status,stop_event,args.once,control,args.no_mic),daemon=True).start()
     poll()
     root.mainloop()
 
 
-if __name__ == "__main__":
+if __name__=='__main__':
     main()

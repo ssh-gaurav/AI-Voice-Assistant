@@ -5,3 +5,6 @@ assistant.log
 *.wav
 generated_projects/
 privacy_config.json
+settings.json
+assistant.log*
+.browser-profile/

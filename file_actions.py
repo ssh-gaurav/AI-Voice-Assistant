@@ -5,6 +5,7 @@ import time
 import string
 import json
 from pathlib import Path
+from task_control import checkpoint
 
 EXTENSIONS = {'.pdf', '.txt', '.md', '.docx', '.xlsx', '.csv', '.pptx', '.png', '.jpg', '.jpeg', '.mp3', '.mp4'}
 EXTENSIONS |= {'.py', '.js', '.html', '.css', '.json', '.xml', '.log', '.doc', '.xls', '.ppt', '.odt', '.ods', '.rtf', '.wav', '.mkv', '.webp', '.gif'}
@@ -78,6 +79,7 @@ class FileSession:
                 'recent_conversation': self.history}
 
     def search(self, query, location):
+        checkpoint()
         if location not in {*self.roots, 'all', 'system'} or not query.strip():
             raise ValueError('Invalid search')
         roots = list(self.roots.values()) if location in {'all','system'} else [self.roots[location]]
@@ -90,8 +92,11 @@ class FileSession:
         self.selected = None
         for root in roots:
             for base, dirs, files in os.walk(root, followlinks=False):
+                checkpoint()
                 dirs[:] = [d for d in dirs if permitted(Path(base)/d)]
                 for name in files:
+                    if count % 100 == 0:
+                        checkpoint()
                     count += 1
                     path = Path(base)/name
                     if query.casefold() in name.casefold() and path.suffix.casefold() in EXTENSIONS and permitted(path):
@@ -120,6 +125,7 @@ class FileSession:
         return {'selected': newest, 'message': f"The newest result is {newest['name']}."}
 
     def open_result(self, index):
+        checkpoint()
         if not 0 <= index < len(self.results):
             return 'Please search for a file first, or choose a number from the results.'
         target = self.results[index]
